@@ -1,0 +1,51 @@
+name: Modelreleases
+
+# Elke specificatie in models/*.json wordt één onveranderlijke release: bestanden van een vastgezette revisie,
+# gecontroleerd tegen de sha256 in de specificatie. Een bestaande release wordt nooit aangepast.
+on:
+  push:
+    branches: [main]
+    paths: ["models/*.json", ".github/workflows/release.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Releases maken die nog ontbreken
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          for spec in models/*.json; do
+            tag=$(jq -r .tag "$spec")
+            if gh release view "$tag" >/dev/null 2>&1; then
+              echo "$tag bestaat al; ongewijzigd gelaten."
+              continue
+            fi
+            dir=$(mktemp -d)
+            jq -c '.files[]' "$spec" | while read -r file; do
+              name=$(echo "$file" | jq -r .name)
+              curl -fsSL --retry 3 -o "$dir/$name" "$(echo "$file" | jq -r .url)"
+              echo "$(echo "$file" | jq -r .sha256)  $dir/$name" | sha256sum -c -
+            done
+            (cd "$dir" && sha256sum * > SHA256SUMS)
+            cp "$spec" "$dir/MANIFEST.json"
+            {
+              jq -r .title "$spec"
+              echo
+              echo "Licentie: $(jq -r .license "$spec"). Bronnen en revisies: MANIFEST.json."
+              echo
+              echo '```'
+              cat "$dir/SHA256SUMS"
+              echo '```'
+            } > notes.md
+            gh release create "$tag" "$dir"/* --title "$tag" --notes-file notes.md --target "${{ github.sha }}"
+          done
